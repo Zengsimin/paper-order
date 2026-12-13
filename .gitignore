@@ -1,0 +1,8 @@
+*
+!/.gitignore
+!/README.md
+!/GUIDE.md
+!/SKILL.md
+!/SUBMISSION.md
+!/scripts/
+!/scripts/*.py
