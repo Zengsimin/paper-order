@@ -1,4 +1,25 @@
-# Paper Order 1.0 使用与维护
+# Paper Order 2.0 使用与维护
+
+## 可选的 Docling 增强
+
+使用 Python 3.10+ 的独立环境安装 Docling，在可联网的准备环境下载权重。以下命令基于 [Docling 官方使用说明](https://docling-project.github.io/docling/usage/advanced_options/)。
+
+```sh
+python -m pip install 'docling>=2,<3'
+docling-tools models download layout tableformer code_formula --output-dir /path/to/models
+```
+
+先完成基线提取，再复核包含表格与公式的页。也可在同一次运行中指定复核范围。
+
+```sh
+export PAPER_ORDER_DOCLING_MODELS=/path/to/models
+export PAPER_ORDER_DOCLING_PYTHON=/path/to/docling-env/bin/python
+python3 -B scripts/parse.py paper.pdf parsed --docling-pages 7 7
+```
+
+增强阶段禁用远程服务和模型下载，单次最多六页，子进程总时限 125 秒。该阶段使用 TableFormer accurate 和公式增强。脚本保留单元格坐标、模型提供的行列跨度、数字核对标志和公式 LaTeX 候选。原始文字行以同页坐标匹配。旋转页或页面尺寸不同会跳过原文自动关联。数字核对使用相交区域内的原生行，遇到原生跨单元格整行时可能提示人工复核。对于扫描件，先用原生 OCR 流程。候选与原文不符时，在最终产物中采纳有证据的内容并记录歧义。
+
+运行失败或权重未配置时，index.json 会记录增强状态。提取好的原生结果仍可用。横线表保留叶列分界和每段文本覆盖的列，便于手工重建多层表头。公式证据保留字号、基线及同一行上的候选编号，供对照原图。
 
 加载同目录 SKILL.md 后向 Agent 提出“解析这篇双栏论文，保留各段页码、表格及公式编号，交付 Markdown 和来源 JSON”。提供原 PDF、目标页范围、要求的输出格式和语言。普通用户也可直接运行脚本生成候选结构。
 

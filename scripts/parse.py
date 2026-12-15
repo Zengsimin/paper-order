@@ -3,7 +3,9 @@
 import argparse
 import hashlib
 import json
+import os
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -35,6 +37,7 @@ def structure(p,opts,body):
         txt="\n".join("\t".join(c or "" for c in row) for row in t["matrix"])
         seq.append(dict(id=t["id"],table_id=t["id"],kind="table",text=txt,bbox=t["bbox"],size=body))
     p["blocks"]=paragraphs(ordered(seq,cuts),page_size)
+    p["formula_evidence"]=[]
     for i,b in enumerate(p["blocks"],1):
         b["id"]=f"p{p['page']}-b{i}"
         if b["kind"]=="caption":
@@ -48,6 +51,22 @@ def structure(p,opts,body):
                 distances.append((max(c-v,y-e,0),t["id"]))
             if distances and min(distances)[0]<65:
                 b["nearby_candidate"]=min(distances)[1]
+    for block in p["blocks"]:
+        if block["kind"]!="equation_candidate":
+            continue
+        neighbors=[r for r in seq if r.get("column")==block["column"] and
+                   r.get("band")==block["band"] and
+                   abs(mid(r)[1]-mid(block)[1])<=.4*page_size and r.get("spans")]
+        spans=[dict(span,line_id=r["id"]) for r in sorted(neighbors,key=lambda row:row["bbox"][0])
+               for span in r["spans"]]
+        if not spans:
+            continue
+        number=next((r["text"].strip() for r in neighbors
+                     if re.fullmatch(r"[（(]\s*\d+[a-z]?\s*[）)]",r["text"].strip())),None)
+        if number and not any(re.search(r"[=∑∫∏≈≤≥√]",r["text"]) for r in neighbors):
+            number=None
+        p["formula_evidence"].append(dict(block_id=block["id"],number_candidate=number,
+                                        spans=spans,status="needs_visual_review"))
     used=[q for b in p["blocks"] for q in b["lines"] if "table_id" not in b]
     used+=p["margins"]+[q for t in p["tables"] for q in t["line_ids"]]
     counts=Counter(used)
@@ -166,6 +185,25 @@ def run(opts):
                  outline_candidates=headings,failures=failures,
                  status="partial" if failures or any(not p["blocks"] for p in pages) else "extracted_needs_review")
     save(out/"index.json",summary)
+    models = os.environ.get("PAPER_ORDER_DOCLING_MODELS")
+    if models and opts.docling_pages:
+        first,last = opts.docling_pages
+        cmd = [os.environ.get("PAPER_ORDER_DOCLING_PYTHON",sys.executable),
+               str(Path(__file__).with_name("docling_pass.py")),str(path),str(out),
+               "--models",models,"--first",str(first),"--last",str(last)]
+        env=dict(os.environ,HF_HUB_OFFLINE="1",TRANSFORMERS_OFFLINE="1")
+        try:
+            completed=subprocess.run(cmd,env=env,check=False,timeout=125)
+            report=f"docling-{first}-{last}.json"
+            summary["docling"]=(dict(status="available",file=report)
+                                 if completed.returncode==0 and (out/report).is_file()
+                                 else dict(status="failed",exit_code=completed.returncode))
+        except (OSError,subprocess.TimeoutExpired) as exc:
+            summary["docling"]=dict(status="failed",reason=type(exc).__name__)
+        save(out/"index.json",summary)
+    elif opts.docling_pages:
+        summary["docling"]=dict(status="unavailable",reason="PAPER_ORDER_DOCLING_MODELS is unset")
+        save(out/"index.json",summary)
     print(json.dumps(dict(status=summary["status"],pages=len(pages),failures=failures,
                           lines=sum(p["lines"] for p in index),review_pages=[p["page"] for p in index if p["review"]])))
     return 1 if failures else 0
@@ -184,7 +222,13 @@ if __name__=="__main__":
     parser.add_argument("--seconds",type=float,default=420)
     parser.add_argument("--crops",type=int,default=30)
     parser.add_argument("--no-tables",action="store_true")
+    parser.add_argument("--docling-pages",nargs=2,type=int,metavar=("FIRST","LAST"),
+                        help="Run offline Docling on a targeted page range after native extraction")
     args=parser.parse_args()
+    if args.docling_pages:
+        first,last=args.docling_pages
+        if not (args.first<=first<=last and (args.last is None or last<=args.last) and last-first<6):
+            parser.error("Docling requires 1–6 pages within the native extraction range")
     try:
         sys.exit(run(args))
     except Exception as exc:

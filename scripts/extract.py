@@ -1,6 +1,7 @@
 """Native text, optional local OCR and table geometry. No network requests."""
 import csv
 import io
+import math
 import os
 import re
 import shutil
@@ -9,6 +10,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from collections import defaultdict
+from itertools import combinations
 from layout import box,mid,inside
 
 try:
@@ -171,19 +173,29 @@ def ruled_regions(page,n,lines,tables):
             widths=Counter(len(row) for row in segments if len(row)>1)
             k=max(widths,key=lambda z:(widths[z],z))
             centers=[median(mid(row[j])[0] for row in segments if len(row)==k) for j in range(k)]
+            boundaries=[x]+[(a+b)/2 for a,b in zip(centers,centers[1:])]+[u]
             cells=[]
             matrix=[]
             for ri,row in enumerate(segments,1):
                 cols=[min(range(k),key=lambda c:abs(centers[c]-mid(s)[0])) for s in row]
                 if len(row)==k:
                     cols=list(range(k))
+                elif 1<len(row)<k and len(set(cols))<len(row) and math.comb(k,len(row))<=2000:
+                    # A sparse row may have an empty cell. Resolve column collisions
+                    # without moving any token to a different physical row.
+                    cols=min(combinations(range(k),len(row)),
+                             key=lambda slots:sum(abs(mid(s)[0]-centers[c]) for s,c in zip(row,slots)))
                 values=[""]*k
                 for item,c in zip(row,cols):
                     values[c]=(values[c]+" "+item["text"]).strip()
-                    cells.append(dict(item,row=ri,col_candidate=c+1))
+                    covered=[j+1 for j,(left,right) in enumerate(zip(boundaries,boundaries[1:]))
+                             if min(right,item["bbox"][2])-max(left,item["bbox"][0])>2]
+                    cells.append(dict(item,row=ri,col_candidate=c+1,
+                                      overlapping_columns=covered))
                 matrix.append(values)
             tables.append(dict(id=f"p{n}-t{len(tables)+1}",bbox=region,cells=cells,
-                               row_segments=segments,matrix=matrix,method="horizontal_rules_candidate",
+                               row_segments=segments,leaf_column_edges=boundaries,
+                               matrix=matrix,method="horizontal_rules_candidate",
                                review="Check leaf columns, header spans, blank cells and wrapped rows against crop"))
 
 def grids(page,n,lines,issues):
